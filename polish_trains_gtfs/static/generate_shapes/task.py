@@ -23,6 +23,11 @@ class GenerateShapes(Task):
     MAX_STRAIGHT_LINE_DETOUR = 2.0
     MAX_GEO_OSM_DETOUR = 1.5
     AGAINST_PREFERRED_DIRECTION_PENALTY = 1.5
+    # Edges get up to (1 + MAX_SPEED_PENALTY) times more expensive the lower their maxspeed
+    # is below REFERENCE_MAXSPEED, so that trains prefer main lines over slower parallel tracks.
+    # Service tracks (sidings, spurs, ...) are exempt, as the routing profile penalizes them.
+    REFERENCE_MAXSPEED = 160.0
+    MAX_SPEED_PENALTY = 0.5
 
     def __init__(
         self,
@@ -55,7 +60,7 @@ class GenerateShapes(Task):
             graphs[GraphTag.RAILWAYS_PBF] = self.load_graph(pbf_path)
             penalized = self.apply_way_penalties(graphs[GraphTag.RAILWAYS_PBF], pbf_path)
             self.track_services = load_track_services(pbf_path)
-            self.logger.info("Penalized %d edges against railway:preferred_direction", penalized)
+            self.logger.info("Penalized %d edges for low maxspeed or direction", penalized)
 
         # 3. Load the trip_matcher
         self.logger.info("Loading trip matching lookup table")
@@ -176,13 +181,16 @@ class GenerateShapes(Task):
         )
 
     def apply_way_penalties(self, graph: routx.Graph, osm_path: StrPath) -> int:
-        """Multiplies the cost of edges against the railway:preferred_direction of their way,
-        so that routes keep to the track used by trains in their direction (e.g. the right one
-        of a double-track line). Returns the number of penalized edges."""
+        """Multiplies the cost of edges on ways with a low maxspeed, and of edges against
+        the railway:preferred_direction of their way, so that routes keep to the track used
+        by trains in their direction (e.g. the right one of a double-track line).
+        Returns the number of penalized edges."""
         penalized = 0
         for way in FileProcessor(osm_path, WAY):
             assert isinstance(way, Way)
-            forward_penalty = backward_penalty = 1.0
+            forward_penalty = backward_penalty = (
+                1.0 if "service" in way.tags else self.maxspeed_penalty(way.tags.get("maxspeed"))
+            )
             match way.tags.get("railway:preferred_direction"):
                 case "forward":
                     backward_penalty *= self.AGAINST_PREFERRED_DIRECTION_PENALTY
@@ -200,6 +208,16 @@ class GenerateShapes(Task):
                         graph.set_edge(from_, to, cost * penalty)
                         penalized += 1
         return penalized
+
+    def maxspeed_penalty(self, maxspeed: str | None) -> float:
+        try:
+            speed = int(maxspeed or "")
+        except ValueError:
+            return 1.0
+        if speed <= 0:
+            return 1.0
+        ratio = min(speed, self.REFERENCE_MAXSPEED) / self.REFERENCE_MAXSPEED
+        return 1.0 + self.MAX_SPEED_PENALTY * (1.0 - ratio)
 
     def load_graph(self, osm_path: StrPath) -> routx.Graph:
         g = routx.Graph()
