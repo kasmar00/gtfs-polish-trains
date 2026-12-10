@@ -83,16 +83,7 @@ class ShapeGenerator:
         return shape
 
     def generate_leg(self, graph: GraphTag, from_: int, to: int) -> Sequence[int]:
-        nodes: Sequence[int] = []
-        try:
-            nodes = self.graphs[graph].find_route(
-                from_,
-                to,
-                without_turn_around=(graph is GraphTag.RAILWAYS_PBF),
-            )
-        except routx.StepLimitExceeded:
-            pass
-
+        nodes = find_route(self.graphs[graph], graph, from_, to)
         if not nodes:
             logger.error("No shape between nodes %d and %d in %s", from_, to, graph.name)
             return [from_, to]
@@ -108,3 +99,22 @@ class ShapeGenerator:
             return None
         points = [self.graphs[graph][node_id] for node_id in nodes]
         return sum(routx.earth_distance(a.lat, a.lon, b.lat, b.lon) for a, b in pairwise(points))
+
+
+def find_route(
+    graph: routx.Graph,
+    tag: GraphTag,
+    from_: int,
+    to: int,
+    step_limit: int = routx.DEFAULT_STEP_LIMIT,
+) -> Sequence[int]:
+    """Finds the route between two nodes, returning an empty sequence if there is none."""
+    try:
+        return graph.find_route(
+            from_,
+            to,
+            without_turn_around=(tag is GraphTag.RAILWAYS_PBF),
+            step_limit=step_limit,
+        )
+    except routx.StepLimitExceeded:
+        return []

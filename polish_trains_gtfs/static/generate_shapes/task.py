@@ -10,6 +10,8 @@ import routx
 from impuls import DBConnection, Task, TaskRuntime
 from impuls.model import Route, Stop, StopTime, Trip
 from impuls.tools.types import StrPath
+from osmium import FileProcessor
+from osmium.osm import WAY, Way
 
 from .generator import ShapeGenerator
 from .matcher import BusMatcher, Matcher, TrainMatcher
@@ -32,6 +34,7 @@ class GenerateShapes(Task):
         self.extra_config_resource = extra_config_resource
         self.pbf_resource = pbf_resource
         self.detours_path = detours_path
+        self.track_services = dict[tuple[int, int], str]()
 
     def execute(self, r: TaskRuntime) -> None:
         # 1. Load resources
@@ -46,9 +49,9 @@ class GenerateShapes(Task):
         graphs[GraphTag.GEO_OSM] = self.load_graph(geo_path)
         if self.pbf_resource:
             self.logger.info("Loading routing graph from %s", self.pbf_resource)
-            graphs[GraphTag.RAILWAYS_PBF] = self.load_graph(
-                r.resources[self.pbf_resource].stored_at
-            )
+            pbf_path = r.resources[self.pbf_resource].stored_at
+            graphs[GraphTag.RAILWAYS_PBF] = self.load_graph(pbf_path)
+            self.track_services = load_track_services(pbf_path)
 
         # 3. Load the trip_matcher
         self.logger.info("Loading trip matching lookup table")
@@ -192,7 +195,7 @@ class GenerateShapes(Task):
         )
 
     def create_matcher(self) -> Matcher:
-        return TrainMatcher()
+        return TrainMatcher(self.track_services)
 
     def select_trips(self, db: DBConnection) -> list[Trip]:
         return _select_trips_with_route_type(db, Route.Type.RAIL)
@@ -247,3 +250,15 @@ def _get_stop_times(db: DBConnection, trip_id: str) -> list[StopTime]:
         (trip_id,),
     ) as query:
         return list(query)
+
+
+def load_track_services(osm_path: StrPath) -> dict[tuple[int, int], str]:
+    """Maps consecutive nodes (in ascending order) of ways with a `service` tag
+    (e.g. crossover, siding or spur) to that tag's value."""
+    services = dict[tuple[int, int], str]()
+    for way in FileProcessor(osm_path, WAY):
+        assert isinstance(way, Way)
+        if service := way.tags.get("service"):
+            for a, b in pairwise(node.ref for node in way.nodes):
+                services[min(a, b), max(a, b)] = service
+    return services
