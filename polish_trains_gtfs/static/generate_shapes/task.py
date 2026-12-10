@@ -4,6 +4,7 @@
 from collections import defaultdict
 from collections.abc import Sequence
 from itertools import pairwise
+from math import inf
 from typing import cast
 
 import routx
@@ -21,6 +22,7 @@ from .model import GeneratedShape, GraphTag, MatchedNode, MatchedTrip
 class GenerateShapes(Task):
     MAX_STRAIGHT_LINE_DETOUR = 2.0
     MAX_GEO_OSM_DETOUR = 1.5
+    AGAINST_PREFERRED_DIRECTION_PENALTY = 1.5
 
     def __init__(
         self,
@@ -51,7 +53,9 @@ class GenerateShapes(Task):
             self.logger.info("Loading routing graph from %s", self.pbf_resource)
             pbf_path = r.resources[self.pbf_resource].stored_at
             graphs[GraphTag.RAILWAYS_PBF] = self.load_graph(pbf_path)
+            penalized = self.apply_way_penalties(graphs[GraphTag.RAILWAYS_PBF], pbf_path)
             self.track_services = load_track_services(pbf_path)
+            self.logger.info("Penalized %d edges against railway:preferred_direction", penalized)
 
         # 3. Load the trip_matcher
         self.logger.info("Loading trip matching lookup table")
@@ -170,6 +174,32 @@ class GenerateShapes(Task):
             self.MAX_STRAIGHT_LINE_DETOUR,
             self.MAX_GEO_OSM_DETOUR,
         )
+
+    def apply_way_penalties(self, graph: routx.Graph, osm_path: StrPath) -> int:
+        """Multiplies the cost of edges against the railway:preferred_direction of their way,
+        so that routes keep to the track used by trains in their direction (e.g. the right one
+        of a double-track line). Returns the number of penalized edges."""
+        penalized = 0
+        for way in FileProcessor(osm_path, WAY):
+            assert isinstance(way, Way)
+            forward_penalty = backward_penalty = 1.0
+            match way.tags.get("railway:preferred_direction"):
+                case "forward":
+                    backward_penalty *= self.AGAINST_PREFERRED_DIRECTION_PENALTY
+                case "backward":
+                    forward_penalty *= self.AGAINST_PREFERRED_DIRECTION_PENALTY
+                case _:
+                    pass
+            if forward_penalty == backward_penalty == 1.0:
+                continue
+
+            for a, b in pairwise(node.ref for node in way.nodes):
+                for from_, to, penalty in ((a, b, forward_penalty), (b, a, backward_penalty)):
+                    cost = graph.get_edge(from_, to)
+                    if penalty != 1.0 and cost != inf:
+                        graph.set_edge(from_, to, cost * penalty)
+                        penalized += 1
+        return penalized
 
     def load_graph(self, osm_path: StrPath) -> routx.Graph:
         g = routx.Graph()
