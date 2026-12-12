@@ -45,6 +45,7 @@ KPD_STOP_MAP: Mapping[str, str | None] = {
     "179193": None,  # Jagodin
     "178501": "45401",  # Kępno
     "201084": None,  # Bohumin Vrbice
+    "179663": None,  # Bielawa Dolna
 }
 
 
