@@ -13,6 +13,8 @@ logger = logging.getLogger("ShapeGenerator")
 
 
 class ShapeGenerator:
+    MAX_TURNAROUND_AVOIDANCE = 1.5
+
     def __init__(
         self,
         graphs: Mapping[GraphTag, routx.Graph],
@@ -23,6 +25,7 @@ class ShapeGenerator:
         self.shape_id_prefix = shape_id_prefix
         self.connector_count = 0
         self.max_connector_km = 0.0
+        self.turnaround_count = 0
 
     def _get_next_shape_id(self) -> str:
         id = f"{self.shape_id_prefix}{self.shape_id_counter}"
@@ -32,6 +35,7 @@ class ShapeGenerator:
     def generate(self, nodes: Iterable[MatchedNode]) -> GeneratedShape:
         shape = GeneratedShape(self._get_next_shape_id())
         total_distance = 0.0
+        arrived_from: int | None = None  # second-to-last node of the previous leg
 
         for i, (from_, to) in enumerate(pairwise(nodes)):
             # Record the vertex of the first stop
@@ -40,7 +44,14 @@ class ShapeGenerator:
                 shape.stop_vertices.append((from_.stop_sequence, 0))
 
             if from_.graph is to.graph:
-                leg_nodes = self.generate_leg(from_.graph, from_.node_id, to.node_id)
+                leg_nodes = self.generate_leg(
+                    from_.graph,
+                    from_.node_id,
+                    to.node_id,
+                    None if from_.allow_turnaround else arrived_from,
+                )
+                if len(leg_nodes) >= 2:
+                    arrived_from = leg_nodes[-2]
 
                 # Skip first node, as it's the same as previous leg's last node,
                 # except for the very first leg
@@ -51,6 +62,7 @@ class ShapeGenerator:
                 # first node was already added by the previous leg.
                 leg_nodes = [to.node_id]
                 offset = 0
+                arrived_from = None
                 node = self.graphs[to.graph][to.node_id]
                 connector_km = shape.points[-1].distance_to_km(node.lat, node.lon)
                 self.connector_count += 1
@@ -82,13 +94,60 @@ class ShapeGenerator:
 
         return shape
 
-    def generate_leg(self, graph: GraphTag, from_: int, to: int) -> Sequence[int]:
-        nodes = find_route(self.graphs[graph], graph, from_, to)
+    def generate_leg(
+        self,
+        graph: GraphTag,
+        from_: int,
+        to: int,
+        arrived_from: int | None = None,
+    ) -> Sequence[int]:
+        if graph is GraphTag.RAILWAYS_PBF and arrived_from is not None:
+            nodes = self.find_route_without_turning_back(graph, from_, to, arrived_from)
+        else:
+            nodes = find_route(self.graphs[graph], graph, from_, to)
         if not nodes:
             logger.error("No shape between nodes %d and %d in %s", from_, to, graph.name)
             return [from_, to]
 
         return nodes
+
+    def find_route_without_turning_back(
+        self,
+        tag: GraphTag,
+        from_: int,
+        to: int,
+        arrived_from: int,
+    ) -> Sequence[int]:
+        """Finds a route which doesn't go back to `arrived_from`. Legs are routed separately,
+        so otherwise nothing would prevent trains from turning around at stops. The
+        turn-around is only kept if avoiding it takes over MAX_TURNAROUND_AVOIDANCE times
+        longer (e.g. trains reversing at a station)."""
+        graph = self.graphs[tag]
+        nodes = find_route(graph, tag, from_, to)
+        back_osm_id = graph[arrived_from].osm_id
+        if len(nodes) < 2 or graph[nodes[1]].osm_id != back_osm_id:
+            return nodes
+
+        back_edges = [e for e in graph.get_edges(from_) if graph[e.to].osm_id == back_osm_id]
+        for edge in back_edges:
+            graph.delete_edge(from_, edge.to)
+        try:
+            forward_nodes = find_route(graph, tag, from_, to)
+        finally:
+            for edge in back_edges:
+                graph.set_edge(from_, *edge)
+
+        if forward_nodes and self.length_km(tag, forward_nodes) <= (
+            self.MAX_TURNAROUND_AVOIDANCE * self.length_km(tag, nodes)
+        ):
+            return forward_nodes
+        self.turnaround_count += 1
+        logger.debug("Shape turns around at node %d towards %d", from_, to)
+        return nodes
+
+    def length_km(self, graph: GraphTag, nodes: Sequence[int]) -> float:
+        points = [self.graphs[graph][node_id] for node_id in nodes]
+        return sum(routx.earth_distance(a.lat, a.lon, b.lat, b.lon) for a, b in pairwise(points))
 
     def route_length_km(self, graph: GraphTag, from_: int, to: int) -> float | None:
         try:
@@ -97,8 +156,7 @@ class ShapeGenerator:
             return None
         if not nodes:
             return None
-        points = [self.graphs[graph][node_id] for node_id in nodes]
-        return sum(routx.earth_distance(a.lat, a.lon, b.lat, b.lon) for a, b in pairwise(points))
+        return self.length_km(graph, nodes)
 
 
 def find_route(

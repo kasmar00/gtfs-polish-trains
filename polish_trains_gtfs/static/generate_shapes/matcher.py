@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Mikołaj Kuranowski
 # SPDX-License-Identifier: MIT
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain, pairwise, product
 from typing import Any, Protocol, cast
@@ -32,6 +32,7 @@ class _Slot:
     graph: GraphTag
     candidates: tuple[Candidate, ...]
     stop_sequence: int | None = None
+    allow_turnaround: bool = False
 
 
 class TrainMatcher(Matcher):
@@ -55,8 +56,13 @@ class TrainMatcher(Matcher):
     graphs: Mapping[GraphTag, routx.Graph]
     geo_graph: routx.Graph
 
-    def __init__(self, track_services: Mapping[tuple[int, int], str]) -> None:
+    def __init__(
+        self,
+        track_services: Mapping[tuple[int, int], str],
+        turnaround_stations: Collection[str] = (),
+    ) -> None:
         self.track_services = track_services
+        self.turnaround_stations = turnaround_stations
         self.force_via = dict[GraphTag, dict[tuple[str, str], tuple[Candidate, ...]]]()
         self.stop_to_candidates = dict[GraphTag, dict[str, tuple[Candidate, ...]]]()
         self.stop_country = dict[str, str]()
@@ -175,7 +181,7 @@ class TrainMatcher(Matcher):
                 return None  # Don't generate a shape without a matched node in the graph
 
             if previous_graph is None:
-                slots.append(_Slot(graph, prev_candidates, prev.stop_sequence))
+                slots.append(self._stop_slot(graph, prev_candidates, prev))
             elif graph != previous_graph:
                 slots.append(_Slot(graph, prev_candidates))
 
@@ -183,7 +189,7 @@ class TrainMatcher(Matcher):
             if via_candidates := self.force_via[graph].get(via_pair):
                 slots.append(_Slot(graph, via_candidates))
 
-            slots.append(_Slot(graph, cur_candidates, cur.stop_sequence))
+            slots.append(self._stop_slot(graph, cur_candidates, cur))
             previous_graph = graph
 
         stop_ids = tuple(st.stop_id for st in stop_times)
@@ -194,6 +200,15 @@ class TrainMatcher(Matcher):
             for i in range(len(stop_times))
         )
         return MatchedTrip(trip.id, self.choose_nodes(slots), stop_ids, reference_nodes)
+
+    def _stop_slot(
+        self,
+        graph: GraphTag,
+        candidates: tuple[Candidate, ...],
+        stop_time: StopTime,
+    ) -> _Slot:
+        allow_turnaround = _extract_station_id(stop_time.stop_id) in self.turnaround_stations
+        return _Slot(graph, candidates, stop_time.stop_sequence, allow_turnaround)
 
     def choose_nodes(self, slots: Sequence[_Slot]) -> tuple[MatchedNode, ...]:
         """Picks a candidate for every slot, minimizing the total cost of routes between them
@@ -217,16 +232,10 @@ class TrainMatcher(Matcher):
             back_pointers.append(pointers)
 
         chosen = min(range(len(costs)), key=costs.__getitem__)
-        nodes = [
-            MatchedNode(
-                slots[-1].candidates[chosen].node_id, slots[-1].graph, slots[-1].stop_sequence
-            )
-        ]
+        nodes = [_matched_node(slots[-1], chosen)]
         for slot, pointers in zip(reversed(slots[:-1]), reversed(back_pointers)):
             chosen = pointers[chosen]
-            nodes.append(
-                MatchedNode(slot.candidates[chosen].node_id, slot.graph, slot.stop_sequence)
-            )
+            nodes.append(_matched_node(slot, chosen))
         nodes.reverse()
         return tuple(nodes)
 
@@ -344,6 +353,12 @@ class BusMatcher(Matcher):
             tuple(st.stop_id for st in stop_times),
             tuple(n.node_id for n in matched_nodes),
         )
+
+
+def _matched_node(slot: _Slot, chosen: int) -> MatchedNode:
+    return MatchedNode(
+        slot.candidates[chosen].node_id, slot.graph, slot.stop_sequence, slot.allow_turnaround
+    )
 
 
 def _ensure_list(value: Any) -> list[Any]:

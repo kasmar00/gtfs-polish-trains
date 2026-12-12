@@ -1,0 +1,5 @@
+# Stations where trains reverse. Shapes may turn around at these stations, instead of
+# continuing to the next switch to avoid a turn-around at the platform.
+turnaround_stations:
+  - "18002" # Kartuzy
+  - "60103" # Wrocław Główny

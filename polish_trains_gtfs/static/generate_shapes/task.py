@@ -44,14 +44,17 @@ class GenerateShapes(Task):
         graph_resource: str,
         extra_config_resource: str | None = None,
         pbf_resource: str | None = None,
+        turnarounds_resource: str | None = None,
         detours_path: StrPath | None = None,
     ) -> None:
         super().__init__()
         self.graph_resource = graph_resource
         self.extra_config_resource = extra_config_resource
         self.pbf_resource = pbf_resource
+        self.turnarounds_resource = turnarounds_resource
         self.detours_path = detours_path
         self.track_services = dict[tuple[int, int], str]()
+        self.turnaround_stations = set[str]()
 
     def execute(self, r: TaskRuntime) -> None:
         # 1. Load resources
@@ -59,6 +62,9 @@ class GenerateShapes(Task):
         extra_config = (  # type: ignore
             r.resources[self.extra_config_resource].yaml() if self.extra_config_resource else {}
         )
+        if self.turnarounds_resource:
+            turnarounds = r.resources[self.turnarounds_resource].yaml()
+            self.turnaround_stations = {str(i) for i in turnarounds["turnaround_stations"]}
 
         # 2. Load the graphs
         graphs = dict[GraphTag, routx.Graph]()
@@ -139,6 +145,11 @@ class GenerateShapes(Task):
                 "Inserted %d graph switch connectors, longest %.3f km",
                 generator.connector_count,
                 generator.max_connector_km,
+            )
+        if generator.turnaround_count:
+            self.logger.info(
+                "Kept %d turn-arounds at stops without a reasonable other route",
+                generator.turnaround_count,
             )
         self.log_skipped_unmatched(len(unmatched_trips), skipped_unmatched)
         self.log_skipped_detour(len(unmatched_trips), skipped_detour)
@@ -268,7 +279,7 @@ class GenerateShapes(Task):
         )
 
     def create_matcher(self) -> Matcher:
-        return TrainMatcher(self.track_services)
+        return TrainMatcher(self.track_services, self.turnaround_stations)
 
     def select_trips(self, db: DBConnection) -> list[Trip]:
         return _select_trips_with_route_type(db, Route.Type.RAIL)

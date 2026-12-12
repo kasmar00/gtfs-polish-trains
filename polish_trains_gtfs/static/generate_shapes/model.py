@@ -23,6 +23,7 @@ class MatchedNode:
     node_id: int
     graph: GraphTag
     stop_sequence: int | None = None
+    allow_turnaround: bool = False  # the train reverses here
 
 
 @dataclass(frozen=True)

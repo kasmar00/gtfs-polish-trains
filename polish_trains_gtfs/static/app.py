@@ -167,6 +167,7 @@ class PolishTrainsGTFS(App):
                 "routes.yaml": LocalResource("data/routes.yaml"),
                 "route_extract.yaml": HTTPResource.get("https://raw.githubusercontent.com/MKuranowski/PolishTrainsGTFS/refs/heads/main/data/route_extract.yaml"),
                 "shapes.yaml": LocalResource("data/shapes.yaml"),
+                "turnarounds.yaml": LocalResource("data/turnarounds.yaml"),
                 "railways.osm.pbf": LocalResource("osm/railways.osm.pbf"),
                 "platforms.json": HTTPResource.get(
                     "https://kasmar00.github.io/osm-plk-platform-validator/platforms-list.json"
@@ -263,6 +264,7 @@ class PolishTrainsGTFS(App):
                     "geo.osm",
                     "shapes.yaml",
                     pbf_resource="railways.osm.pbf",
+                    turnarounds_resource="turnarounds.yaml",
                     detours_path="polish_trains_detours.tsv",
                 ),
                 GenerateBusShapes("geo.osm"),
