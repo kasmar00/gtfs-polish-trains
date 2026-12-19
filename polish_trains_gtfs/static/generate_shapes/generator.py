@@ -8,12 +8,14 @@ from itertools import pairwise
 import routx
 
 from .model import GeneratedShape, GraphTag, MatchedNode, Point
+from .reversals import is_reversal
 
 logger = logging.getLogger("ShapeGenerator")
 
 
 class ShapeGenerator:
     MAX_TURNAROUND_AVOIDANCE = 1.5
+    MAX_TURNAROUND_AVOIDANCE_KM = 2.0
 
     def __init__(
         self,
@@ -118,17 +120,17 @@ class ShapeGenerator:
         to: int,
         arrived_from: int,
     ) -> Sequence[int]:
-        """Finds a route which doesn't go back to `arrived_from`. Legs are routed separately,
+        """Finds a route which doesn't go back towards `arrived_from`. Legs are routed separately,
         so otherwise nothing would prevent trains from turning around at stops. The
-        turn-around is only kept if avoiding it takes over MAX_TURNAROUND_AVOIDANCE times
-        longer (e.g. trains reversing at a station)."""
+        turn-around is only kept if avoiding it takes over MAX_TURNAROUND_AVOIDANCE times or
+        MAX_TURNAROUND_AVOIDANCE_KM longer (e.g. trains reversing at a station)."""
         graph = self.graphs[tag]
         nodes = find_route(graph, tag, from_, to)
-        back_osm_id = graph[arrived_from].osm_id
-        if len(nodes) < 2 or graph[nodes[1]].osm_id != back_osm_id:
+        previous, via = graph[arrived_from], graph[from_]
+        if len(nodes) < 2 or not is_reversal(previous, via, graph[nodes[1]]):
             return nodes
 
-        back_edges = [e for e in graph.get_edges(from_) if graph[e.to].osm_id == back_osm_id]
+        back_edges = [e for e in graph.get_edges(from_) if is_reversal(previous, via, graph[e.to])]
         for edge in back_edges:
             graph.delete_edge(from_, edge.to)
         try:
@@ -137,8 +139,10 @@ class ShapeGenerator:
             for edge in back_edges:
                 graph.set_edge(from_, *edge)
 
-        if forward_nodes and self.length_km(tag, forward_nodes) <= (
-            self.MAX_TURNAROUND_AVOIDANCE * self.length_km(tag, nodes)
+        length = self.length_km(tag, nodes)
+        if forward_nodes and self.length_km(tag, forward_nodes) <= min(
+            self.MAX_TURNAROUND_AVOIDANCE * length,
+            self.MAX_TURNAROUND_AVOIDANCE_KM + length,
         ):
             return forward_nodes
         self.turnaround_count += 1

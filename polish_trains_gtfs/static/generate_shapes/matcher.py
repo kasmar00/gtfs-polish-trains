@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import chain, pairwise, product
 from typing import Any, Protocol, cast
 
@@ -13,6 +13,7 @@ from impuls.tools.types import StrPath
 from ...geo import Station, load_stations
 from .generator import find_route
 from .model import GraphTag, MatchedNode, MatchedTrip
+from .reversals import prevent_reversals_at_switches
 from .track_index import Candidate, TrackIndex
 
 
@@ -45,6 +46,13 @@ class TrainMatcher(Matcher):
     CANDIDATE_RADIUS_KM = 0.15
     MAX_CANDIDATES = 6
     OFFSET_COST_FACTOR = 8.0
+    # Added to the cost of other tracks than the exact one of a stop. They are only meant for
+    # exact tracks which can't be reached without reversing or a long loop (e.g. due to
+    # a crossover missing in OSM, or a train using a different track than its platform's).
+    OTHER_TRACK_COST = 5.0
+    # Routes costing this many times more than the straight line (plus OTHER_TRACK_COST) may be
+    # loops, so only there are the other tracks considered, as checking all of them is slow
+    MAX_STRAIGHT_LINE_COST = 1.5
     UNREACHABLE_COST = 10_000.0
     # Trains don't stop in the middle of these tracks - snapping there would force them
     # to switch tracks at the stop
@@ -111,18 +119,25 @@ class TrainMatcher(Matcher):
                 rail_lat = stop.get_extra_field("rail_lat")
                 rail_lon = stop.get_extra_field("rail_lon")
                 if rail_lat and rail_lon:
-                    # Exact track position - no need to consider other tracks
                     pbf_position = float(rail_lat), float(rail_lon)
-                    pbf_max_candidates = 1
+                    other_track_cost = self.OTHER_TRACK_COST
                 else:
                     pbf_position = stop.lat, stop.lon
-                    pbf_max_candidates = self.MAX_CANDIDATES
+                    other_track_cost = 0.0
                 self._snap(
-                    GraphTag.RAILWAYS_PBF, indexes, stop.id, *pbf_position, pbf_max_candidates
+                    GraphTag.RAILWAYS_PBF,
+                    indexes,
+                    stop.id,
+                    *pbf_position,
+                    self.MAX_CANDIDATES,
+                    other_track_cost,
                 )
                 self._snap(GraphTag.GEO_OSM, indexes, stop.id, stop.lat, stop.lon, 1)
             elif station := stations.get(_extract_station_id(stop.id)):
                 self.foreign_stations[stop.id] = station
+
+        # Only after snapping, as it inserts nodes into the graph
+        prevent_reversals_at_switches(graphs[GraphTag.RAILWAYS_PBF])
 
     def _snap(
         self,
@@ -132,11 +147,16 @@ class TrainMatcher(Matcher):
         lat: float,
         lon: float,
         max_candidates: int,
+        other_track_cost: float = 0.0,
     ) -> None:
         if candidates := indexes[tag].snap(
             lat, lon, self.MAX_DISTANCE_KM, self.CANDIDATE_RADIUS_KM, max_candidates
         ):
-            self.stop_to_candidates[tag][stop_id] = candidates
+            nearest, *others = candidates
+            self.stop_to_candidates[tag][stop_id] = (
+                nearest,
+                *(c._replace(extra_cost=other_track_cost) for c in others),
+            )
 
     def load_force_via(
         self,
@@ -211,10 +231,44 @@ class TrainMatcher(Matcher):
         return _Slot(graph, candidates, stop_time.stop_sequence, allow_turnaround)
 
     def choose_nodes(self, slots: Sequence[_Slot]) -> tuple[MatchedNode, ...]:
+        """Picks a candidate for every slot, considering candidates with an extra cost only next
+        to possible loops."""
+        free_slots = [
+            replace(slot, candidates=tuple(c for c in slot.candidates if not c.extra_cost))
+            for slot in slots
+        ]
+        nodes = self.choose_cheapest_nodes(free_slots)
+        next_to_loops = {
+            slot_index
+            for i, (from_, to) in enumerate(pairwise(nodes))
+            if self.may_be_loop(from_, to)
+            for slot_index in (i, i + 1)
+        }
+        if not next_to_loops:
+            return nodes
+        return self.choose_cheapest_nodes(
+            [
+                slot if i in next_to_loops else free_slot
+                for i, (slot, free_slot) in enumerate(zip(slots, free_slots))
+            ]
+        )
+
+    def may_be_loop(self, from_: MatchedNode, to: MatchedNode) -> bool:
+        if from_.graph is not to.graph:
+            return False
+        graph = self.graphs[from_.graph]
+        a, b = graph[from_.node_id], graph[to.node_id]
+        straight_line = routx.earth_distance(a.lat, a.lon, b.lat, b.lon)
+        return (
+            self.route_cost(from_.graph, from_.node_id, to.node_id)
+            > self.MAX_STRAIGHT_LINE_COST * straight_line + self.OTHER_TRACK_COST
+        )
+
+    def choose_cheapest_nodes(self, slots: Sequence[_Slot]) -> tuple[MatchedNode, ...]:
         """Picks a candidate for every slot, minimizing the total cost of routes between them
         and offsets of candidates from their stops (Viterbi algorithm). Ties are resolved
         in favor of candidates closer to their stops."""
-        costs = [c.offset_km * self.OFFSET_COST_FACTOR for c in slots[0].candidates]
+        costs = [self.candidate_cost(c) for c in slots[0].candidates]
         back_pointers = list[list[int]]()
         for prev, cur in pairwise(slots):
             new_costs = list[float]()
@@ -226,7 +280,7 @@ class TrainMatcher(Matcher):
                     for i, prev_candidate in enumerate(prev.candidates)
                 )
                 best, best_cost = min(enumerate(options), key=lambda i: i[1])
-                new_costs.append(best_cost + candidate.offset_km * self.OFFSET_COST_FACTOR)
+                new_costs.append(best_cost + self.candidate_cost(candidate))
                 pointers.append(best)
             costs = new_costs
             back_pointers.append(pointers)
@@ -238,6 +292,9 @@ class TrainMatcher(Matcher):
             nodes.append(_matched_node(slot, chosen))
         nodes.reverse()
         return tuple(nodes)
+
+    def candidate_cost(self, candidate: Candidate) -> float:
+        return candidate.offset_km * self.OFFSET_COST_FACTOR + candidate.extra_cost
 
     def transition_cost(
         self,

@@ -9,10 +9,13 @@ from typing import NamedTuple
 
 import routx
 
+from .reversals import is_reversal
+
 
 class Candidate(NamedTuple):
     node_id: int
     offset_km: float  # distance from the stop to the node
+    extra_cost: float = 0.0  # of choosing this candidate, regardless of its offset
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,14 +202,21 @@ class TrackIndex:
 
 
 def _connected_track(start: _Segment, by_node: Mapping[int, list[_Segment]]) -> Iterator[_Segment]:
-    """Yields segments connected to `start` (through the `by_node` mapping) of the same service."""
+    """Yields segments of the same service which a train can reach from `start` (through
+    the `by_node` mapping) without reversing, so that tracks joined by a switch are separate."""
+    yield start
     seen = {start.key}
-    queue = [start]
+    queue = [(start.a, start.b), (start.b, start.a)]
     while queue:
-        segment = queue.pop()
-        yield segment
-        for node_id in (segment.a.id, segment.b.id):
-            for neighbor in by_node[node_id]:
-                if neighbor.key not in seen and neighbor.service == start.service:
-                    seen.add(neighbor.key)
-                    queue.append(neighbor)
+        previous, via = queue.pop()
+        for segment in by_node[via.id]:
+            following = segment.b if segment.a.id == via.id else segment.a
+            if (
+                segment.key in seen
+                or segment.service != start.service
+                or is_reversal(previous, via, following)
+            ):
+                continue
+            seen.add(segment.key)
+            queue.append((via, following))
+            yield segment

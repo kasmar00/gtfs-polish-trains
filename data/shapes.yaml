@@ -24,3 +24,7 @@ force_via:
   - from: "33506" # W-wa Zachodnia
     to: ["34348", "34603"] # Ożarów, Sochaczew
     via: [52.206269, 20.914975] # W-wa Włochy
+
+  - from: "281393" # Tarnobrzeg Olszynka
+    to: "281391" # Tarnobrzeg Sobów
+    via: [50.593827, 21.737] # Tarnobrzeg, where trains reverse past the switches
