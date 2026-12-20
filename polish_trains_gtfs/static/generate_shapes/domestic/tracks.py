@@ -14,8 +14,7 @@ from osmium import FileProcessor
 from osmium.osm import NODE, WAY, Node, Way
 
 EARTH_RADIUS_M = 6_371_008.8
-# 0.012 deg of longitude at 55 N is about 0.77 km, so 3x3 cells cover more than 0.65 km.
-CELL_DEG = 0.012
+CELL_DEG = 0.002
 MAX_DISTANCE_KM = 0.5
 CANDIDATE_RADIUS_KM = 0.15
 MAX_CANDIDATES = 10
@@ -167,7 +166,7 @@ class RailwayTracks:
                     all_segments.append(seg)
                     self._node_segments[u].append(seg)
                     self._node_segments[v].append(seg)
-                    for cell in self._cells_covering(a, b, length_m):
+                    for cell in self._cells_covering(a, b):
                         self._cells[cell].append(seg)
 
         self._switch_nodes = {
@@ -207,36 +206,31 @@ class RailwayTracks:
     def _cell(lat: float, lon: float) -> tuple[int, int]:
         return floor(lat / CELL_DEG), floor(lon / CELL_DEG)
 
-    def _cells_covering(self, a: Coord, b: Coord, length_m: float) -> Iterator[tuple[int, int]]:
+    def _cells_covering(self, a: Coord, b: Coord) -> Iterator[tuple[int, int]]:
         lat_from, lon_from = self._cell(min(a[1], b[1]), min(a[0], b[0]))
         lat_to, lon_to = self._cell(max(a[1], b[1]), max(a[0], b[0]))
-        if (lat_to - lat_from + 1) * (lon_to - lon_from + 1) <= 64:
-            for cy in range(lat_from, lat_to + 1):
-                for cx in range(lon_from, lon_to + 1):
-                    yield cy, cx
-        else:
-            steps = int(length_m / 500.0) + 1
-            seen = set[tuple[int, int]]()
-            for s in range(steps + 1):
-                pt = _interpolate_coord(a, b, s / steps)
-                cell = self._cell(pt[1], pt[0])
-                if cell not in seen:
-                    seen.add(cell)
-                    yield cell
+        for cy in range(lat_from, lat_to + 1):
+            for cx in range(lon_from, lon_to + 1):
+                yield cy, cx
 
-    def _nearby_segments(self, lat: float, lon: float) -> set[_Segment]:
-        cy, cx = self._cell(lat, lon)
+    def _nearby_segments(self, center: Coord, radius_m: float) -> set[_Segment]:
+        """Return all segments within radius_m of center, and some that are farther away."""
+        lon, lat = center
+        lat_margin = degrees(radius_m / EARTH_RADIUS_M)
+        lon_margin = lat_margin / cos(radians(lat))
+        south_west = (lon - lon_margin, lat - lat_margin)
+        north_east = (lon + lon_margin, lat + lat_margin)
         out = set[_Segment]()
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                out.update(self._cells.get((cy + dy, cx + dx), ()))
+        for cell in self._cells_covering(south_west, north_east):
+            out.update(self._cells.get(cell, ()))
         return out
 
     def snap(self, lat: float, lon: float) -> tuple[Candidate, ...]:
         """Return track candidates near (lat, lon), nearest first."""
         target: Coord = (lon, lat)
         projections = list[_Projection]()
-        for seg in self._nearby_segments(lat, lon):
+        search_radius_m = (MAX_DISTANCE_KM + CANDIDATE_RADIUS_KM) * 1000.0
+        for seg in self._nearby_segments(target, search_radius_m):
             if seg.service in UNSNAPPABLE_SERVICES:
                 continue
             dist_m, frac, pos = _point_to_segment(target, seg.a, seg.b)
@@ -286,12 +280,16 @@ class RailwayTracks:
                 yield seg
 
     def _has_clearance(self, pos: Coord, seg: _Segment) -> bool:
-        # Near a switch, two tracks are only centimetres apart with the same bearing,
-        # so OSRM can select the wrong track.
         chain_id = self._chain_of[seg.key]
-        for other in self._nearby_segments(pos[1], pos[0]):
-            if other.key == seg.key:
-                continue
+        for other in self._nearby_segments(pos, max(CLEARANCE_DIST_M, SWITCH_NODE_CLEARANCE_M)):
+            # Keep the position at least 0.5 m from a node where three or more segments meet.
+            for nid in (other.node_a, other.node_b):
+                sw = self._switch_nodes.get(nid)
+                if sw is not None and distance_m(pos, sw) < SWITCH_NODE_CLEARANCE_M:
+                    return False
+
+            # Near a switch, two tracks are only centimetres apart with the same bearing,
+            # so OSRM can select the wrong track.
             if self._chain_of[other.key] == chain_id:
                 continue
             if _parallel_angle_diff_deg(seg.bearing, other.bearing) > CLEARANCE_ANGLE_DEG:
@@ -299,17 +297,6 @@ class RailwayTracks:
             dist_m, _, _ = _point_to_segment(pos, other.a, other.b)
             if dist_m < CLEARANCE_DIST_M:
                 return False
-
-        # Keep the position at least 0.5 m from a node where three or more segments meet.
-        for nid in (seg.node_a, seg.node_b):
-            sw = self._switch_nodes.get(nid)
-            if sw is not None and distance_m(pos, sw) < SWITCH_NODE_CLEARANCE_M:
-                return False
-        for other in self._nearby_segments(pos[1], pos[0]):
-            for nid in (other.node_a, other.node_b):
-                sw = self._switch_nodes.get(nid)
-                if sw is not None and distance_m(pos, sw) < SWITCH_NODE_CLEARANCE_M:
-                    return False
 
         return True
 

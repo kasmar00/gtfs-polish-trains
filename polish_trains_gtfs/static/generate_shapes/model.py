@@ -6,7 +6,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain, pairwise, product
 from math import cos, nan, radians
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, NamedTuple, cast
 
 import polyline
 from impuls import DBConnection
@@ -27,8 +27,7 @@ class ForceVia:
     pairs: tuple[tuple[str, str], ...]  # (from station ID, to station ID)
 
 
-@dataclass(frozen=True)
-class Point:
+class Point(NamedTuple):
     lat: float
     lon: float
     distance: float = nan
@@ -48,10 +47,15 @@ class GeneratedShape:
 
     def add_point(self, lat: float, lon: float) -> int:
         if self.points:
-            last = self.points[-1]
-            if (round(last.lat, 6), round(last.lon, 6)) == (round(lat, 6), round(lon, 6)):
+            last_lat, last_lon, last_distance = self.points[-1]
+            # Only close points can be equal after rounding, and round() is slow.
+            if (
+                abs(lat - last_lat) < 2e-6
+                and abs(lon - last_lon) < 2e-6
+                and (round(last_lat, 6), round(last_lon, 6)) == (round(lat, 6), round(lon, 6))
+            ):
                 return len(self.points) - 1
-            distance = last.distance + last.distance_to_km(lat, lon)
+            distance = last_distance + earth_distance(last_lat, last_lon, lat, lon)
         else:
             distance = 0.0
         self.points.append(Point(lat, lon, distance))
