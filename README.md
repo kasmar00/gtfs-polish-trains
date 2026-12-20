@@ -27,7 +27,7 @@ Notable exceptions include: [WKD](https://wkd.com.pl/) (use data from <https://m
 Data Caveats
 ------------
 
-- Stop and shape data is collected manually, see [map data](#map-data-datageoosm).
+- Stop data, bus shapes, and shapes abroad are collected manually, see [map data](#map-data-datageoosm); shapes of domestic trains come from OpenStreetMap, see [shapes](#shapes).
 - Platforms with exactly the same lat and lon are deliberate - even if locations are the same, the differing `platform_code` is still useful. Contribute [map data](#map-data-datageoosm) to resolve this.
 - Unused fallback platforms are deliberate - they may be used by the realtime feed for trains on detours.
 - Timed connections and carriage transfers are not provided - they're missing from the PKP PLK API.
@@ -62,6 +62,12 @@ To set up the project, run:
 $ python -m venv .venv
 $ . .venv/bin/activate
 $ pip install -Ur requirements.txt
+```
+
+Next, build the railway map (see [Shapes](#shapes) for the tools that it needs):
+
+```terminal
+$ make -C osm
 ```
 
 Then, run:
@@ -236,9 +242,21 @@ Except when a station has exactly one bus stop - then it must not have any `dire
 
 ### Shapes
 
-Use `railway=rail` for rail alignments between stations, optionally with `oneway=yes`. Rail alignments are required.
+Domestic train shapes use railway tracks from `osm/railways.osm.pbf` with OSRM. Bus shapes and train legs abroad use `data/geo.osm`.
 
-Bus shapes can also be generated based on data in the map.osm file, using standard highway tags (see [BUS routx profile](https://pypi.org/project/routx/#user-content-routxosmprofile)). Bus alignments are optional.
+Before you run the static pipeline, build `osm/railways.osm.pbf` in the `osm/` directory:
+
+```terminal
+$ make -C osm
+```
+
+This command does nothing if `osm/railways.osm.pbf` already exists. Run `make -C osm update` periodically to apply the latest changes from OpenStreetMap.
+
+This build requires `curl`, `osmium-tool`, and Python with `requirements.txt` installed. The pipeline stops if `osm/railways.osm.pbf` is missing.
+
+In `data/geo.osm`, use `railway=rail` for rail alignments between stations, optionally with `oneway=yes`. Rail alignments are required for legs abroad. The pipeline also uses the alignments in Poland to find detours in domestic shapes.
+
+Bus shapes use standard highway tags in `data/geo.osm` (see [BUS routx profile](https://pypi.org/project/routx/#user-content-routxosmprofile)). Bus alignments are optional.
 
 
 License
